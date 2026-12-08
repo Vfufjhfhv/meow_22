@@ -1,4 +1,4 @@
--- Script Path: game:GetService("ReplicatedStorage").Controllers["SwordsController \012"].BlockInputReport
+-- Script Path: game:GetService("ReplicatedStorage").Controllers["SwordsController \012"].ParryFuncTiming
 -- Took 0.01s to decompile.
 -- Executor: Madium (2.0.0)
 
@@ -12,59 +12,111 @@ local v1 = g_require(game:GetService("ReplicatedStorage"):WaitForChild("RequireP
         return g_require(arg1)
     end
 )
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService = game:GetService("UserInputService")
-local v3 = v1(ReplicatedStorage.Packages.Net):RemoteEvent("BlockPressInput")
+local RunService = game:GetService("RunService")
+local v2 = v1(ReplicatedStorage.Shared.Flags)
+local v3 = v1(ReplicatedStorage.Packages.Net):RemoteEvent("ParryFuncTiming")
 local t = {
-    GetInputTypeName = function(_, arg3) --[[ GetInputTypeName ]] -- line: 26
-        if arg3 == Enum.UserInputType.Touch then
-            return "Touch"
-        end
-
-        if arg3 == Enum.UserInputType.Keyboard then
-            return "Keyboard"
-        end
-
-        if string.sub(arg3.Name, 1, 7) == "Gamepad" then
-            return "Gamepad"
-        end
-
-        return "Mouse"
-    end,
-    GetLastInputTypeName = function(arg4) --[[ GetLastInputTypeName ]] -- line: 37
+    _frame = 0,
+    _pending = {},
+    _yielded = 0,
+    _flushScheduled = false,
+    Begin = function(arg2) --[[ Begin ]] -- line: 40
         -- upvalues:
-        --  [1] UserInputService (copy)
+        --  [1] v2 (copy)
 
-        return arg4:GetInputTypeName(UserInputService:GetLastInputType())
+        if not (if v2.default(v2.ParryFuncTimingEnabled:Get(), true) ~= true then false else true) then
+            return 0, -1
+        end
+
+        return os.clock(), arg2._frame
     end,
-    GetTouchStartedAt = function(arg5) --[[ GetTouchStartedAt ]] -- line: 41
-        return arg5._touchStartedAt
+    Finish = function(arg3, arg4, arg5) --[[ Finish ]] -- line: 47
+        -- upvalues:
+        --  [1] v2 (copy)
+
+        if not (arg5 < 0) then
+            if not (if v2.default(v2.ParryFuncTimingEnabled:Get(), true) ~= true then false else true) then
+                return
+            end
+
+            table.insert(
+                arg3._pending,
+                (math.clamp(math.round((os.clock() - arg4) * 1000000), 0, 10000000))
+            )
+
+            if arg3._frame ~= arg5 then
+                arg3._yielded += 1
+            end
+
+            if #arg3._pending >= 32 then
+                arg3:_flush()
+
+                return
+            end
+
+            if not arg3._flushScheduled then
+                arg3._flushScheduled = true
+                task.delay(10, function() -- line: 64
+                    -- upvalues:
+                    --  [1] arg3 (copy)
+
+                    arg3:_flush()
+                end)
+            end
+
+            return
+        else
+            return
+        end
+    end,
+    _flush = function(arg6) --[[ _flush ]] -- line: 70
+        -- upvalues:
+        --  [1] v3 (copy)
+
+        arg6._flushScheduled = false
+        local Pending = arg6._pending
+        local v8 = arg6._yielded
+
+        if #Pending == 0 then
+            return
+        end
+
+        arg6._pending = {}
+        arg6._yielded = 0
+        local v9 = #Pending
+        local v10 = 1
+
+        while v9 >= v10 do
+            local minimum = math.min(v10 + 64 - 1, v9)
+            local t_1 = table.move(
+                Pending,
+                v10,
+                minimum,
+                1,
+                {}
+            )
+            local minimum_1 = math.min(v8, #t_1)
+            v8 -= minimum_1
+            v3:FireServer(t_1, minimum_1)
+            v10 = minimum + 1
+        end
     end
 }
-local LocalPlayer = Players.LocalPlayer
 
-function t.Send(arg6, arg7, arg8, arg9) -- line: 46
+local _ = function() --[[ isEnabled ]] -- line: 36
     -- upvalues:
-    --  [1] LocalPlayer (copy)
-    --  [2] v3 (copy)
+    --  [1] v2 (copy)
 
-    local v4 = if LocalPlayer:GetAttribute("ParryLogRate") == nil then false else true
-
-    if not v4 and arg7 == arg6._lastSentInputType then
-        return
-    end
-
-    arg6._lastSentInputType = arg7
-    local v5 = if arg9 then math.round((os.clock() - arg9) * 1000) else nil
-    v3:FireServer(arg7, arg8, if not v4 then nil else v5)
+    return if v2.default(v2.ParryFuncTimingEnabled:Get(), true) ~= true then false else true
 end
 
-UserInputService.TouchStarted:Connect(function() -- line: 57
+RunService.Heartbeat:Connect(function() -- line: 93
     -- upvalues:
     --  [1] t (copy)
 
-    t._touchStartedAt = os.clock()
+    local v11 = t
+    v11._frame += 1
 end)
 
 return t
