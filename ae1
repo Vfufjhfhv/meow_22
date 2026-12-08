@@ -1,16 +1,20 @@
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
+local CollectionService = game:GetService("CollectionService")
+local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 
 local aliveFolder = workspace:WaitForChild("Alive")
 local controller = RS:WaitForChild("Controllers"):WaitForChild("SwordsController \012")
+
 local pryFn = require(controller:WaitForChild("PRY"))
-
--- BỔ SUNG: Lấy Module BlockInputReport (như code game)
 local BlockInputReport = require(controller:WaitForChild("BlockInputReport"))
-
+local ParryFuncTiming = require(controller:WaitForChild("ParryFuncTiming"))
+local UseBall2 = require(RS:WaitForChild("Shared"):WaitForChild("UseBall2"))
 local ServerInfo = require(RS:WaitForChild("ServerInfo"))
+local TargetingHelper = require(RS:WaitForChild("Shared"):WaitForChild("ThreadSafeTargetingHelper"))
+
 local isSpecialServer = ServerInfo.isRankedMatchServer()
     or ServerInfo.isMedalServer()
     or ServerInfo.isClanWarServer()
@@ -35,9 +39,7 @@ local function getDynamicDelay()
     end
     if playerData and not isSpecialServer then
         local kills = playerData:Get("TotalStats.Kills") or 0
-        if kills < 20 then
-            delay = (kills / 20) * delay
-        end
+        if kills < 20 then delay = (kills / 20) * delay end
     end
     return delay
 end
@@ -53,34 +55,79 @@ RunService.PreSimulation:Connect(function()
     local cam = workspace.CurrentCamera
     if not cam then return end
 
-    -- Giới hạn 15 RPS để an toàn
+    -- Giới hạn 15 RPS
     local now = os.clock()
     if now - lastFire < (1 / 15) then return end
     lastFire = now
 
-    -- 1. CHUẨN BỊ DỮ LIỆU
+    local dynamicDelay = getDynamicDelay()
+    local isBall2 = UseBall2()
+
+    -- NHÁNH 1: USE BALL 2 (Chỉ gọi 3 tham số)
+    if isBall2 then
+        local mouse = UserInputService:GetMouseLocation()
+        local ray = cam:ScreenPointToRay(mouse.X, mouse.Y, 0)
+        local rayCFrame = CFrame.lookAt(ray.Origin, ray.Origin + ray.Direction)
+        
+        local timingBegin, timingEnd = ParryFuncTiming:Begin()
+        local okPry, errPry = pcall(pryFn, cam.CFrame, rayCFrame, false)
+        ParryFuncTiming:Finish(timingBegin, timingEnd)
+        
+        if not okPry then warn("[PRY Ball2 Error]:", errPry) end
+        return -- Thoát sớm vì đã xử lý xong
+    end
+
+    -- NHÁNH 2: CHẾ ĐỘ THƯỜNG (Thu thập Target và gọi 5 tham số)
     table.clear(cachedEvents)
-    for _, targetChar in ipairs(aliveFolder:GetChildren()) do
-        if targetChar ~= char then
-            local root = targetChar:FindFirstChild("HumanoidRootPart")
-            if root then
-                cachedEvents[targetChar.Name] = cam:WorldToScreenPoint(root.Position)
+    local mode = workspace:GetAttribute("CurrentlySelectedMode")
+    
+    -- Xử lý logic Hovergoal / Soccer (Copy từ code Decompile)
+    if mode == "Hovergoal" or mode == "Soccer" then
+        local myTeam = TargetingHelper.GetPlayerTeam(LocalPlayer)
+        local targetTeam = myTeam == 1 and 2 or 1
+        for _, goal in ipairs(CollectionService:GetTagged("HovergoalGoal")) do
+            if goal.Name == ("Goal" .. tostring(targetTeam)) then
+                cachedEvents[goal.Name] = cam:WorldToScreenPoint(goal.Target.Position)
+            end
+        end
+        for _, targetChar in ipairs(aliveFolder:GetChildren()) do
+            if targetChar:FindFirstChild("HumanoidRootPart") and targetChar:GetAttribute("IsTheRisingZombie") then
+                cachedEvents[targetChar.Name] = cam:WorldToScreenPoint(targetChar.HumanoidRootPart.Position)
+            end
+        end
+    else
+        -- Chế độ bình thường
+        for _, targetChar in ipairs(aliveFolder:GetChildren()) do
+            if targetChar ~= char and targetChar:FindFirstChild("HumanoidRootPart") then
+                cachedEvents[targetChar.Name] = cam:WorldToScreenPoint(targetChar.HumanoidRootPart.Position)
             end
         end
     end
 
-    local viewport = cam.ViewportSize
-    cachedAimPos[1] = viewport.X * 0.5
-    cachedAimPos[2] = viewport.Y * 0.5
+    -- Lấy AimPos
+    local mouseType = UserInputService:GetLastInputType()
+    if mouseType == Enum.UserInputType.MouseButton1 or mouseType == Enum.UserInputType.MouseButton2 or mouseType == Enum.UserInputType.Keyboard then
+        local mPos = UserInputService:GetMouseLocation()
+        cachedAimPos[1] = mPos.X
+        cachedAimPos[2] = mPos.Y
+    else
+        cachedAimPos[1] = cam.ViewportSize.X / 2
+        cachedAimPos[2] = cam.ViewportSize.Y / 2
+    end
 
-    local dynamicDelay = getDynamicDelay()
+    -- CHỈ GỌI KHI CÓ TARGET (Chống lỗi Hash rỗng p3)
+    if next(cachedEvents) ~= nil then
+        -- Gửi BlockInputReport (kèm log lỗi)
+        local okBlock, errBlock = pcall(function()
+            BlockInputReport:Send("Keyboard", 0, 0)
+        end)
+        if not okBlock then warn("[BlockInputReport Error]:", errBlock) end
 
-    -- 2. GỬI BLOCK INPUT REPORT TRƯỚC (Bắt buộc để qua Anti-cheat)
-    pcall(function()
-        -- Truyền tham số mặc định giống như game gửi khi bấm phím
-        BlockInputReport:Send("Keyboard", 0, 0) 
-    end)
+        -- Bọc ParryFuncTiming và gọi PRY
+        local timingBegin, timingEnd = ParryFuncTiming:Begin()
+        local okPry, errPry = pcall(pryFn, dynamicDelay, cam.CFrame, cachedEvents, cachedAimPos, false)
+        ParryFuncTiming:Finish(timingBegin, timingEnd)
 
-    -- 3. GỌI HÀM PRY
-    pcall(pryFn, dynamicDelay, cam.CFrame, cachedEvents, cachedAimPos, false)
+        if not okPry then warn("[PRY Normal Error]:", errPry) end
+    end
 end)
