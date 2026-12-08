@@ -1,137 +1,64 @@
-local RS = game:GetService("ReplicatedStorage")
+-- ==========================================
+-- AUTO PARRY SỬ DỤNG API CỦA THẦN PHẬT
+-- ==========================================
+
 local RunService = game:GetService("RunService")
-local Players = game:GetService("Players")
-local CollectionService = game:GetService("CollectionService")
 local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 
-local aliveFolder = workspace:WaitForChild("Alive")
-local controller = RS:WaitForChild("Controllers"):WaitForChild("SwordsController \012")
+-- Đợi cho đến khi script Pry.resolved.lua của bạn chạy xong và tạo ra API
+repeat task.wait(0.1) until getgenv().RemoteTesting
+print("[77] Đã kết nối với RemoteTesting API thành công!")
 
-local pryFn = require(controller:WaitForChild("PRY"))
-local BlockInputReport = require(controller:WaitForChild("BlockInputReport"))
-local ParryFuncTiming = require(controller:WaitForChild("ParryFuncTiming"))
-local UseBall2 = require(RS:WaitForChild("Shared"):WaitForChild("UseBall2"))
-local ServerInfo = require(RS:WaitForChild("ServerInfo"))
-local TargetingHelper = require(RS:WaitForChild("Shared"):WaitForChild("ThreadSafeTargetingHelper"))
+local heartbeatConn = nil
+local lastFire = 0
+local TARGET_RPS = 20 -- Chỉnh tốc độ tại đây (20 là an toàn nhất)
 
-local isSpecialServer = ServerInfo.isRankedMatchServer()
-    or ServerInfo.isMedalServer()
-    or ServerInfo.isClanWarServer()
-    or ServerInfo.isTournamentMatchServer()
-
-local playerData = nil
-task.spawn(function()
-    local ok, Replion = pcall(require, RS:WaitForChild("Packages"):WaitForChild("Replion"))
-    if ok and Replion then
-        playerData = Replion.Client:WaitReplion("Data")
-    end
-end)
-
-local function getDynamicDelay()
-    local timesParried = playerData and playerData:Get("timesParried") or 0
-    local delay = 0.5
-    if timesParried == 0 then delay = 1.5
-    elseif timesParried == 1 then delay = 1.25
-    elseif timesParried == 2 then delay = 1.0
-    elseif timesParried == 3 then delay = 0.75
-    elseif timesParried == 4 then delay = 0.625
-    end
-    if playerData and not isSpecialServer then
-        local kills = playerData:Get("TotalStats.Kills") or 0
-        if kills < 20 then delay = (kills / 20) * delay end
-    end
-    return delay
+local function startExecuteLoop()
+    if heartbeatConn then return end
+    print("[77] Auto Parry: BẬT")
+    
+    heartbeatConn = RunService.PreSimulation:Connect(function()
+        local char = LocalPlayer.Character
+        local aliveFolder = workspace:FindFirstChild("Alive")
+        
+        -- Không làm gì nếu đang chết hoặc ở sảnh
+        if not char or not char.PrimaryPart or not aliveFolder or char.Parent ~= aliveFolder then return end
+        
+        -- Giới hạn nhịp độ
+        local now = os.clock()
+        if now - lastFire < (1 / TARGET_RPS) then return end
+        lastFire = now
+        
+        -- Gọi hàm Parry từ API (tự động tính Hash, Sequence, BLAKE2s MAC)
+        pcall(function()
+            getgenv().RemoteTesting.Parry({
+                reason = "AutoSpam",
+                parryDuration = 0.075, -- Thời gian Parry (nên để từ 0.05 đến 0.125)
+                syncInputReport = true -- Tự động gửi BlockInputReport để qua Anti-cheat
+            })
+        end)
+    end)
 end
 
-local cachedEvents = {}
-local cachedAimPos = {0, 0}
-local lastFire = 0
-
-RunService.PreSimulation:Connect(function()
-    local char = LocalPlayer.Character
-    if not char or not char.PrimaryPart or char.Parent ~= aliveFolder then return end
-
-    local cam = workspace.CurrentCamera
-    if not cam then return end
-
-    -- Giới hạn 15 RPS
-    local now = os.clock()
-    if now - lastFire < (1 / 15) then return end
-    lastFire = now
-
-    local dynamicDelay = getDynamicDelay()
-    local isBall2 = UseBall2()
-
-    -- LẤY TIMING BEGIN TỪ GAME (Bắt buộc để qua Anti-cheat)
-    local timingBegin, timingEnd = ParryFuncTiming:Begin()
-
-    -- NHÁNH 1: USE BALL 2 (Chỉ 3 tham số, p3 là boolean)
-    if isBall2 then
-        local mouse = UserInputService:GetMouseLocation()
-        local ray = cam:ScreenPointToRay(mouse.X, mouse.Y, 0)
-        local rayCFrame = CFrame.lookAt(ray.Origin, ray.Origin + ray.Direction)
-        
-        local okPry, errPry = pcall(pryFn, cam.CFrame, rayCFrame, false)
-        if not okPry then warn("[PRY Ball2 Error]:", errPry) end
-        
-        -- KẾT THÚC TIMING
-        ParryFuncTiming:Finish(timingBegin, timingEnd)
-        return 
+local function stopExecuteLoop()
+    if heartbeatConn then
+        heartbeatConn:Disconnect()
+        heartbeatConn = nil
+        print("[77] Auto Parry: TẮT")
     end
+end
 
-    -- NHÁNH 2: CHẾ ĐỘ THƯỜNG (Thu thập Target và gọi 5 tham số)
-    table.clear(cachedEvents)
-    local mode = workspace:GetAttribute("CurrentlySelectedMode")
+-- Phím tắt Z để Bật/Tắt (Bạn có thể đổi thành phím khác nếu muốn)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
     
-    if mode == "Hovergoal" or mode == "Soccer" then
-        local myTeam = TargetingHelper.GetPlayerTeam(LocalPlayer)
-        local targetTeam = myTeam == 1 and 2 or 1
-        for _, goal in ipairs(CollectionService:GetTagged("HovergoalGoal")) do
-            if goal.Name == ("Goal" .. tostring(targetTeam)) then
-                cachedEvents[goal.Name] = cam:WorldToScreenPoint(goal.Target.Position)
-            end
-        end
-        for _, targetChar in ipairs(aliveFolder:GetChildren()) do
-            if targetChar:FindFirstChild("HumanoidRootPart") and targetChar:GetAttribute("IsTheRisingZombie") then
-                cachedEvents[targetChar.Name] = cam:WorldToScreenPoint(targetChar.HumanoidRootPart.Position)
-            end
-        end
-    else
-        for _, targetChar in ipairs(aliveFolder:GetChildren()) do
-            if targetChar ~= char and targetChar:FindFirstChild("HumanoidRootPart") then
-                cachedEvents[targetChar.Name] = cam:WorldToScreenPoint(targetChar.HumanoidRootPart.Position)
-            end
-        end
-    end
-
-    -- CHỈ GỌI KHI CÓ TARGET
-    if next(cachedEvents) ~= nil then
-        -- Gửi BlockInputReport
-        local okBlock, errBlock = pcall(function()
-            BlockInputReport:Send("Keyboard", 0, 0)
-        end)
-        if not okBlock then warn("[BlockInputReport Error]:", errBlock) end
-
-        -- Đo AimPos
-        local mouseType = UserInputService:GetLastInputType()
-        if mouseType == Enum.UserInputType.MouseButton1 or mouseType == Enum.UserInputType.MouseButton2 or mouseType == Enum.UserInputType.Keyboard then
-            local mPos = UserInputService:GetMouseLocation()
-            cachedAimPos[1] = mPos.X
-            cachedAimPos[2] = mPos.Y
+    if input.KeyCode == Enum.KeyCode.Z then
+        if heartbeatConn then
+            stopExecuteLoop()
         else
-            cachedAimPos[1] = cam.ViewportSize.X / 2
-            cachedAimPos[2] = cam.ViewportSize.Y / 2
+            startExecuteLoop()
         end
-
-        -- Gọi PRY (5 tham số)
-        local okPry, errPry = pcall(pryFn, dynamicDelay, cam.CFrame, cachedEvents, cachedAimPos, false)
-        if not okPry then warn("[PRY Normal Error]:", errPry) end
-
-        -- KẾT THÚC TIMING (Bắt buộc)
-        ParryFuncTiming:Finish(timingBegin, timingEnd)
-    else
-        -- Nếu không có target, kết thúc timing với giá trị rỗng để reset
-        ParryFuncTiming:Finish(timingBegin, timingEnd)
     end
 end)
