@@ -1,122 +1,137 @@
--- Script Path: game:GetService("ReplicatedStorage").Controllers["SwordsController \012"].ParryFuncTiming
--- Took 0.01s to decompile.
--- Executor: Madium (2.0.0)
-
-local g_require = require
-local v1 = g_require(game:GetService("ReplicatedStorage"):WaitForChild("RequireProxy")).CreateRequire(
-    script,
-    function(arg1) -- line: 2
-        -- upvalues:
-        --  [1] g_require (copy)
-
-        return g_require(arg1)
-    end
-)
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local v2 = v1(ReplicatedStorage.Shared.Flags)
-local v3 = v1(ReplicatedStorage.Packages.Net):RemoteEvent("ParryFuncTiming")
-local t = {
-    _frame = 0,
-    _pending = {},
-    _yielded = 0,
-    _flushScheduled = false,
-    Begin = function(arg2) --[[ Begin ]] -- line: 40
-        -- upvalues:
-        --  [1] v2 (copy)
+local Players = game:GetService("Players")
+local CollectionService = game:GetService("CollectionService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
 
-        if not (if v2.default(v2.ParryFuncTimingEnabled:Get(), true) ~= true then false else true) then
-            return 0, -1
-        end
+local aliveFolder = workspace:WaitForChild("Alive")
+local controller = RS:WaitForChild("Controllers"):WaitForChild("SwordsController \012")
 
-        return os.clock(), arg2._frame
-    end,
-    Finish = function(arg3, arg4, arg5) --[[ Finish ]] -- line: 47
-        -- upvalues:
-        --  [1] v2 (copy)
+local pryFn = require(controller:WaitForChild("PRY"))
+local BlockInputReport = require(controller:WaitForChild("BlockInputReport"))
+local ParryFuncTiming = require(controller:WaitForChild("ParryFuncTiming"))
+local UseBall2 = require(RS:WaitForChild("Shared"):WaitForChild("UseBall2"))
+local ServerInfo = require(RS:WaitForChild("ServerInfo"))
+local TargetingHelper = require(RS:WaitForChild("Shared"):WaitForChild("ThreadSafeTargetingHelper"))
 
-        if not (arg5 < 0) then
-            if not (if v2.default(v2.ParryFuncTimingEnabled:Get(), true) ~= true then false else true) then
-                return
-            end
+local isSpecialServer = ServerInfo.isRankedMatchServer()
+    or ServerInfo.isMedalServer()
+    or ServerInfo.isClanWarServer()
+    or ServerInfo.isTournamentMatchServer()
 
-            table.insert(
-                arg3._pending,
-                (math.clamp(math.round((os.clock() - arg4) * 1000000), 0, 10000000))
-            )
-
-            if arg3._frame ~= arg5 then
-                arg3._yielded += 1
-            end
-
-            if #arg3._pending >= 32 then
-                arg3:_flush()
-
-                return
-            end
-
-            if not arg3._flushScheduled then
-                arg3._flushScheduled = true
-                task.delay(10, function() -- line: 64
-                    -- upvalues:
-                    --  [1] arg3 (copy)
-
-                    arg3:_flush()
-                end)
-            end
-
-            return
-        else
-            return
-        end
-    end,
-    _flush = function(arg6) --[[ _flush ]] -- line: 70
-        -- upvalues:
-        --  [1] v3 (copy)
-
-        arg6._flushScheduled = false
-        local Pending = arg6._pending
-        local v8 = arg6._yielded
-
-        if #Pending == 0 then
-            return
-        end
-
-        arg6._pending = {}
-        arg6._yielded = 0
-        local v9 = #Pending
-        local v10 = 1
-
-        while v9 >= v10 do
-            local minimum = math.min(v10 + 64 - 1, v9)
-            local t_1 = table.move(
-                Pending,
-                v10,
-                minimum,
-                1,
-                {}
-            )
-            local minimum_1 = math.min(v8, #t_1)
-            v8 -= minimum_1
-            v3:FireServer(t_1, minimum_1)
-            v10 = minimum + 1
-        end
+local playerData = nil
+task.spawn(function()
+    local ok, Replion = pcall(require, RS:WaitForChild("Packages"):WaitForChild("Replion"))
+    if ok and Replion then
+        playerData = Replion.Client:WaitReplion("Data")
     end
-}
-
-local _ = function() --[[ isEnabled ]] -- line: 36
-    -- upvalues:
-    --  [1] v2 (copy)
-
-    return if v2.default(v2.ParryFuncTimingEnabled:Get(), true) ~= true then false else true
-end
-
-RunService.Heartbeat:Connect(function() -- line: 93
-    -- upvalues:
-    --  [1] t (copy)
-
-    local v11 = t
-    v11._frame += 1
 end)
 
-return t
+local function getDynamicDelay()
+    local timesParried = playerData and playerData:Get("timesParried") or 0
+    local delay = 0.5
+    if timesParried == 0 then delay = 1.5
+    elseif timesParried == 1 then delay = 1.25
+    elseif timesParried == 2 then delay = 1.0
+    elseif timesParried == 3 then delay = 0.75
+    elseif timesParried == 4 then delay = 0.625
+    end
+    if playerData and not isSpecialServer then
+        local kills = playerData:Get("TotalStats.Kills") or 0
+        if kills < 20 then delay = (kills / 20) * delay end
+    end
+    return delay
+end
+
+local cachedEvents = {}
+local cachedAimPos = {0, 0}
+local lastFire = 0
+
+RunService.PreSimulation:Connect(function()
+    local char = LocalPlayer.Character
+    if not char or not char.PrimaryPart or char.Parent ~= aliveFolder then return end
+
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+
+    -- Giới hạn 15 RPS
+    local now = os.clock()
+    if now - lastFire < (1 / 15) then return end
+    lastFire = now
+
+    local dynamicDelay = getDynamicDelay()
+    local isBall2 = UseBall2()
+
+    -- LẤY TIMING BEGIN TỪ GAME (Bắt buộc để qua Anti-cheat)
+    local timingBegin, timingEnd = ParryFuncTiming:Begin()
+
+    -- NHÁNH 1: USE BALL 2 (Chỉ 3 tham số, p3 là boolean)
+    if isBall2 then
+        local mouse = UserInputService:GetMouseLocation()
+        local ray = cam:ScreenPointToRay(mouse.X, mouse.Y, 0)
+        local rayCFrame = CFrame.lookAt(ray.Origin, ray.Origin + ray.Direction)
+        
+        local okPry, errPry = pcall(pryFn, cam.CFrame, rayCFrame, false)
+        if not okPry then warn("[PRY Ball2 Error]:", errPry) end
+        
+        -- KẾT THÚC TIMING
+        ParryFuncTiming:Finish(timingBegin, timingEnd)
+        return 
+    end
+
+    -- NHÁNH 2: CHẾ ĐỘ THƯỜNG (Thu thập Target và gọi 5 tham số)
+    table.clear(cachedEvents)
+    local mode = workspace:GetAttribute("CurrentlySelectedMode")
+    
+    if mode == "Hovergoal" or mode == "Soccer" then
+        local myTeam = TargetingHelper.GetPlayerTeam(LocalPlayer)
+        local targetTeam = myTeam == 1 and 2 or 1
+        for _, goal in ipairs(CollectionService:GetTagged("HovergoalGoal")) do
+            if goal.Name == ("Goal" .. tostring(targetTeam)) then
+                cachedEvents[goal.Name] = cam:WorldToScreenPoint(goal.Target.Position)
+            end
+        end
+        for _, targetChar in ipairs(aliveFolder:GetChildren()) do
+            if targetChar:FindFirstChild("HumanoidRootPart") and targetChar:GetAttribute("IsTheRisingZombie") then
+                cachedEvents[targetChar.Name] = cam:WorldToScreenPoint(targetChar.HumanoidRootPart.Position)
+            end
+        end
+    else
+        for _, targetChar in ipairs(aliveFolder:GetChildren()) do
+            if targetChar ~= char and targetChar:FindFirstChild("HumanoidRootPart") then
+                cachedEvents[targetChar.Name] = cam:WorldToScreenPoint(targetChar.HumanoidRootPart.Position)
+            end
+        end
+    end
+
+    -- CHỈ GỌI KHI CÓ TARGET
+    if next(cachedEvents) ~= nil then
+        -- Gửi BlockInputReport
+        local okBlock, errBlock = pcall(function()
+            BlockInputReport:Send("Keyboard", 0, 0)
+        end)
+        if not okBlock then warn("[BlockInputReport Error]:", errBlock) end
+
+        -- Đo AimPos
+        local mouseType = UserInputService:GetLastInputType()
+        if mouseType == Enum.UserInputType.MouseButton1 or mouseType == Enum.UserInputType.MouseButton2 or mouseType == Enum.UserInputType.Keyboard then
+            local mPos = UserInputService:GetMouseLocation()
+            cachedAimPos[1] = mPos.X
+            cachedAimPos[2] = mPos.Y
+        else
+            cachedAimPos[1] = cam.ViewportSize.X / 2
+            cachedAimPos[2] = cam.ViewportSize.Y / 2
+        end
+
+        -- Gọi PRY (5 tham số)
+        local okPry, errPry = pcall(pryFn, dynamicDelay, cam.CFrame, cachedEvents, cachedAimPos, false)
+        if not okPry then warn("[PRY Normal Error]:", errPry) end
+
+        -- KẾT THÚC TIMING (Bắt buộc)
+        ParryFuncTiming:Finish(timingBegin, timingEnd)
+    else
+        -- Nếu không có target, kết thúc timing với giá trị rỗng để reset
+        ParryFuncTiming:Finish(timingBegin, timingEnd)
+    end
+end)
