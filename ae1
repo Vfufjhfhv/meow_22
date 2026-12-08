@@ -1,70 +1,86 @@
-local heartbeatConn
-local lastTs = 0
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
 
-local function startExecuteLoop()
-    if heartbeatConn then return end
+local aliveFolder = workspace:WaitForChild("Alive")
+local controller = RS:WaitForChild("Controllers"):WaitForChild("SwordsController \012")
+local pryFn = require(controller:WaitForChild("PRY"))
 
-    lastTs = 0
-    State.Accumulator = 0
+-- BỔ SUNG: Lấy Module BlockInputReport (như code game)
+local BlockInputReport = require(controller:WaitForChild("BlockInputReport"))
 
-    heartbeatConn = RunService.PreSimulation:Connect(function(dt)
-        -- 1. Tính số gói cần bắn trong frame này (TargetRPS = 100)
-        State.Accumulator += dt * State.TargetRPS
-        local fires = math_floor(State.Accumulator)
-        if fires < 1 then return end
-        State.Accumulator -= fires
+local ServerInfo = require(RS:WaitForChild("ServerInfo"))
+local isSpecialServer = ServerInfo.isRankedMatchServer()
+    or ServerInfo.isMedalServer()
+    or ServerInfo.isClanWarServer()
+    or ServerInfo.isTournamentMatchServer()
 
-        -- 2. Kiểm tra bộ đệm
-        if not captureReady and not initCaptureCache() then
-            local cam = camCF
-            if cam then
-                for _ = 1, fires do tryFallback(cam, events, aimPos) end
-            end
-            return
+local playerData = nil
+task.spawn(function()
+    local ok, Replion = pcall(require, RS:WaitForChild("Packages"):WaitForChild("Replion"))
+    if ok and Replion then
+        playerData = Replion.Client:WaitReplion("Data")
+    end
+end)
+
+local function getDynamicDelay()
+    local timesParried = playerData and playerData:Get("timesParried") or 0
+    local delay = 0.5
+    if timesParried == 0 then delay = 1.5
+    elseif timesParried == 1 then delay = 1.25
+    elseif timesParried == 2 then delay = 1.0
+    elseif timesParried == 3 then delay = 0.75
+    elseif timesParried == 4 then delay = 0.625
+    end
+    if playerData and not isSpecialServer then
+        local kills = playerData:Get("TotalStats.Kills") or 0
+        if kills < 20 then
+            delay = (kills / 20) * delay
         end
-
-        local cam = camCF
-        if not cam then return end
-
-        -- 3. Lấy mốc thời gian cơ sở
-        local baseTs = math_floor(getServerTimeNow(Workspace) * 100)
-        local bytes = cachedTransformedBytes
-
-        -- 4. Bắn Burst nhẹ (1-2 gói/frame)
-        for i = 1, fires do
-            -- Đảm bảo Timestamp nhích lên từng gói
-            if baseTs <= lastTs then
-                baseTs = lastTs + 1
-            end
-            lastTs = baseTs
-
-            local ts = tostring_(baseTs)
-            local payload
-
-            -- Build Payload
-            if #ts == 12 then
-                local b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12 = string_byte(ts, 1, 12)
-                payload = string_char(
-                    bit32_bxor(b1  + 1,  bytes[1]),  bit32_bxor(b2  + 2,  bytes[2]),
-                    bit32_bxor(b3  + 3,  bytes[3]),  bit32_bxor(b4  + 4,  bytes[4]),
-                    bit32_bxor(b5  + 5,  bytes[5]),  bit32_bxor(b6  + 6,  bytes[6]),
-                    bit32_bxor(b7  + 7,  bytes[7]),  bit32_bxor(b8  + 8,  bytes[8]),
-                    bit32_bxor(b9  + 9,  bytes[9]),  bit32_bxor(b10 + 10, bytes[10]),
-                    bit32_bxor(b11 + 11, bytes[11]), bit32_bxor(b12 + 12, bytes[12])
-                )
-            else
-                local len = #ts
-                local chars = table_create(len)
-                for j = 1, len do
-                    chars[j] = string_char(bit32_bxor(string_byte(ts, j) + j, bytes[j]))
-                end
-                payload = table_concat(chars)
-            end
-
-            cachedFireServer(
-                cachedRemote, cachedHash, cachedKey,
-                payload, 0.5, cam, events, aimPos, false
-            )
-        end
-    end)
+    end
+    return delay
 end
+
+local cachedEvents = {}
+local cachedAimPos = {0, 0}
+local lastFire = 0
+
+RunService.PreSimulation:Connect(function()
+    local char = LocalPlayer.Character
+    if not char or not char.PrimaryPart or char.Parent ~= aliveFolder then return end
+
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+
+    -- Giới hạn 15 RPS để an toàn
+    local now = os.clock()
+    if now - lastFire < (1 / 15) then return end
+    lastFire = now
+
+    -- 1. CHUẨN BỊ DỮ LIỆU
+    table.clear(cachedEvents)
+    for _, targetChar in ipairs(aliveFolder:GetChildren()) do
+        if targetChar ~= char then
+            local root = targetChar:FindFirstChild("HumanoidRootPart")
+            if root then
+                cachedEvents[targetChar.Name] = cam:WorldToScreenPoint(root.Position)
+            end
+        end
+    end
+
+    local viewport = cam.ViewportSize
+    cachedAimPos[1] = viewport.X * 0.5
+    cachedAimPos[2] = viewport.Y * 0.5
+
+    local dynamicDelay = getDynamicDelay()
+
+    -- 2. GỬI BLOCK INPUT REPORT TRƯỚC (Bắt buộc để qua Anti-cheat)
+    pcall(function()
+        -- Truyền tham số mặc định giống như game gửi khi bấm phím
+        BlockInputReport:Send("Keyboard", 0, 0) 
+    end)
+
+    -- 3. GỌI HÀM PRY
+    pcall(pryFn, dynamicDelay, cam.CFrame, cachedEvents, cachedAimPos, false)
+end)
